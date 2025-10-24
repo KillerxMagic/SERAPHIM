@@ -1,0 +1,567 @@
+-- Services
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Stats = game:GetService("Stats")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- Anti-AFK
+do
+    local VirtualUser = game:GetService("VirtualUser")
+    local function preventAFK()
+        VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+        task.wait(1)
+        VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+        print("Anti-AFK: Prevented kick")
+    end
+    if LocalPlayer then
+        LocalPlayer.Idled:Connect(preventAFK)
+    end
+    print("Anti-AFK ativado!")
+end
+
+-- Load UI library safely (fallback warning if it fails)
+local library
+do
+    local ok, lib = pcall(function()
+        return loadstring(game:HttpGet("https://raw.githubusercontent.com/rafael25ic-blip/phoenix-cracked/refs/heads/main/Librerya%20Phoenix%20Crack"))()
+    end)
+    if ok and lib then
+        library = lib
+    else
+        warn("Failed to load UI library. Make sure the URL is correct.")
+        -- simple stub so script won't error if library is missing
+        library = {
+            AddWindow = function() 
+                return {
+                    AddTab = function() return {
+                        AddSwitch = function() end,
+                        AddButton = function() end,
+                        AddLabel = function() return { TextSize = 18 } end,
+                        AddFolder = function() return {
+                            AddSwitch = function() end,
+                            AddLabel = function() return { TextSize = 18 } end
+                        } end,
+                    } end
+                }
+            end
+        }
+    end
+end
+
+local window = library:AddWindow("SERAPHIM| By MARK", {
+    main_color = Color3.fromRGB(0, 0, 255),
+    min_size = Vector2.new(650, 870),
+    can_resize = true,
+})
+
+local AutoFarm = window:AddTab("Farm Op")
+
+-- === Configurable globals ===
+getgenv()._AutoRepFarmEnabled = false
+getgenv().AutoFarming = false
+local autoEatEnabled = false
+_G.AutoSpinWheel = false
+
+-- Core configuration (change as needed)
+local PET_NAME = "Swift Samurai"
+local ROCK_NAME = "Rock5M"
+local PROTEIN_EGG_NAME = "ProteinEgg" -- alternative "Protein Egg" handled in eat function
+local PROTEIN_EGG_INTERVAL = 30 * 60
+local REPS_PER_CYCLE = 10
+local REP_DELAY = 0.01
+local ROCK_INTERVAL = 5
+local MAX_PING = 450
+local MIN_PING = 250
+
+-- Helper refs
+local HumanoidRootPart
+local lastProteinEggTime = 0
+local lastRockTime = 0
+
+-- Utility functions
+local function safeFire(event, ...)
+    if not event then return end
+    local ok, err = pcall(function() event:FireServer(...) end)
+    if not ok then
+        -- try InvokeServer for remotes that use invoke pattern
+        pcall(function() event:InvokeServer(...) end)
+    end
+end
+
+local function getPing()
+    local success, ping = pcall(function()
+        return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    return success and ping or 999
+end
+
+local function updateCharacterRefs()
+    local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    HumanoidRootPart = character:WaitForChild("HumanoidRootPart", 5)
+end
+
+local function equipPetByObject(petObject)
+    if not petObject then return end
+    local ev = ReplicatedStorage:FindFirstChild("rEvents") and ReplicatedStorage.rEvents:FindFirstChild("equipPetEvent")
+    if ev then
+        pcall(function() ev:FireServer("equipPet", petObject) end)
+    end
+end
+
+local function equipPetByName(name)
+    local petsFolder = LocalPlayer:FindFirstChild("petsFolder")
+    if not petsFolder then return end
+    for _, folder in pairs(petsFolder:GetChildren()) do
+        if folder:IsA("Folder") then
+            for _, pet in pairs(folder:GetChildren()) do
+                if pet.Name == name then
+                    equipPetByObject(pet)
+                end
+            end
+        end
+    end
+end
+
+local function unequipAllPets()
+    local petsFolder = LocalPlayer:FindFirstChild("petsFolder")
+    if not petsFolder then return end
+    local ev = ReplicatedStorage:FindFirstChild("rEvents") and ReplicatedStorage.rEvents:FindFirstChild("equipPetEvent")
+    if not ev then return end
+    for _, folder in pairs(petsFolder:GetChildren()) do
+        if folder:IsA("Folder") then
+            for _, pet in pairs(folder:GetChildren()) do
+                pcall(function() ev:FireServer("unequipPet", pet) end)
+            end
+        end
+    end
+end
+
+local function eatProteinEgg()
+    -- tries multiple common names / approaches
+    if not LocalPlayer then return end
+    -- Try Backpack -> use item
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, item in pairs(backpack:GetChildren()) do
+            if item.Name == PROTEIN_EGG_NAME or item.Name == "Protein Egg" then
+                local ev = ReplicatedStorage:FindFirstChild("rEvents") and ReplicatedStorage.rEvents:FindFirstChild("eatEvent")
+                if ev then
+                    pcall(function() ev:FireServer("eat", item) end)
+                else
+                    -- fallback: move to character and activate if possible
+                    item.Parent = LocalPlayer.Character or backpack.Parent
+                    pcall(function() if item.Activate then item:Activate() end end)
+                end
+                return
+            end
+        end
+    end
+    -- fallback: look in character
+    local char = LocalPlayer.Character
+    if char then
+        for _, item in pairs(char:GetChildren()) do
+            if item.Name == PROTEIN_EGG_NAME or item.Name == "Protein Egg" then
+                pcall(function() if item.Activate then item:Activate() end end)
+                return
+            end
+        end
+    end
+end
+
+local function hitRock()
+    local rock = Workspace:FindFirstChild(ROCK_NAME)
+    if rock and HumanoidRootPart then
+        HumanoidRootPart.CFrame = rock.CFrame * CFrame.new(0, 0, -5)
+        local ev = ReplicatedStorage:FindFirstChild("rEvents") and ReplicatedStorage.rEvents:FindFirstChild("hitEvent")
+        if ev then
+            pcall(function() ev:FireServer("hit", rock) end)
+        end
+    end
+end
+
+local function doRebirth()
+    -- Game-specific: try common remote names safely
+    local evRoot = ReplicatedStorage:FindFirstChild("rEvents")
+    if evRoot then
+        local candidates = {"rebirthEvent", "rebirth", "doRebirth", "rebirthRemote"}
+        for _, name in ipairs(candidates) do
+            local ev = evRoot:FindFirstChild(name)
+            if ev then
+                pcall(function() ev:FireServer() end)
+                return
+            end
+        end
+    end
+    -- If no remote found, warn
+    warn("Rebirth remote not found; adjust doRebirth() to match your game's remote.")
+end
+
+-- Equip up to N copies of a pet (used in your "Equip Swift Samurai" button)
+local function equipMultipleByName(name, maxEquip)
+    maxEquip = maxEquip or 8
+    local petsFolder = LocalPlayer:FindFirstChild("petsFolder")
+    if not petsFolder then return end
+    local equipped = 0
+    local ev = ReplicatedStorage:FindFirstChild("rEvents") and ReplicatedStorage.rEvents:FindFirstChild("equipPetEvent")
+    if not ev then return end
+    for _, folder in pairs(petsFolder:GetChildren()) do
+        if folder:IsA("Folder") then
+            for _, pet in pairs(folder:GetChildren()) do
+                if pet.Name == name then
+                    pcall(function() ev:FireServer("equipPet", pet) end)
+                    equipped = equipped + 1
+                    if equipped >= maxEquip then
+                        return equipped
+                    end
+                end
+            end
+        end
+    end
+    return equipped
+end
+
+-- === Main Auto-Farm loop ===
+task.spawn(function()
+    -- initial refs
+    if LocalPlayer then
+        updateCharacterRefs()
+    end
+    lastProteinEggTime = tick()
+    lastRockTime = tick()
+
+    local farmingPaused = false
+
+    while true do
+        if getgenv()._AutoRepFarmEnabled then
+            local ping = getPing()
+
+            -- pause/resume logic
+            if ping > MAX_PING then
+                if not farmingPaused then
+                    warn("[Auto Rep Farm] Ping alto ("..math.floor(ping).."ms), pausando farmeo...")
+                    farmingPaused = true
+                end
+            elseif ping <= MIN_PING then
+                if farmingPaused then
+                    warn("[Auto Rep Farm] Ping bajo ("..math.floor(ping).."ms), reanudando farmeo...")
+                    farmingPaused = false
+                end
+            end
+
+            if not farmingPaused then
+                -- perform reps
+                if LocalPlayer:FindFirstChild("muscleEvent") then
+                    for i = 1, REPS_PER_CYCLE do
+                        pcall(function() LocalPlayer.muscleEvent:FireServer("rep") end)
+                    end
+                end
+
+                -- protein egg
+                if tick() - lastProteinEggTime >= PROTEIN_EGG_INTERVAL then
+                    eatProteinEgg()
+                    lastProteinEggTime = tick()
+                end
+
+                -- hit rock periodically
+                if tick() - lastRockTime >= ROCK_INTERVAL then
+                    hitRock()
+                    lastRockTime = tick()
+                end
+            end
+        end
+
+        task.wait(REP_DELAY)
+    end
+end)
+
+-- === Auto Eat egg loop (alternate mode) ===
+task.spawn(function()
+    while true do
+        if autoEatEnabled then
+            eatProteinEgg()
+            task.wait(1800) -- ~30 minutes in seconds? you used 1800 earlier; adjust as desired
+        else
+            task.wait(1)
+        end
+    end
+end)
+
+-- === Auto Spin Wheel loop ===
+task.spawn(function()
+    while true do
+        if _G.AutoSpinWheel then
+            local evRoot = ReplicatedStorage:FindFirstChild("rEvents")
+            local fortune = ReplicatedStorage:FindFirstChild("fortuneWheelChances")
+            if evRoot and evRoot:FindFirstChild("openFortuneWheelRemote") and fortune then
+                pcall(function()
+                    evRoot.openFortuneWheelRemote:InvokeServer(
+                        "openFortuneWheel",
+                        fortune["Fortune Wheel"]
+                    )
+                end)
+            end
+            task.wait(0.1)
+        else
+            task.wait(0.5)
+        end
+    end
+end)
+
+-- === Fast Rebirth logic (uses AutoFarming toggle) ===
+local function getGoldenRebirthCount()
+    local ultimates = LocalPlayer:FindFirstChild("ultimatesFolder")
+    if ultimates and ultimates:FindFirstChild("Golden Rebirth") then
+        return ultimates["Golden Rebirth"].Value
+    end
+    return 0
+end
+
+local function getStrengthRequiredForRebirth()
+    local rebirths = 0
+    if LocalPlayer:FindFirstChild("leaderstats") and LocalPlayer.leaderstats:FindFirstChild("Rebirths") then
+        rebirths = LocalPlayer.leaderstats.Rebirths.Value
+    end
+    local baseStrength = 10000 + (5000 * rebirths)
+    local golden = getGoldenRebirthCount()
+    if golden >= 1 and golden <= 5 then
+        baseStrength = baseStrength * (1 - golden * 0.1)
+    end
+    return math.floor(baseStrength)
+end
+
+-- Fast rebirth worker
+task.spawn(function()
+    while true do
+        if getgenv().AutoFarming then
+            -- ensure refs
+            updateCharacterRefs()
+            -- equip farm pet
+            unequipAllPets()
+            equipPetByName("Swift Samurai") -- FarmPet from your config
+
+            -- compute required strength
+            local requiredStrength = getStrengthRequiredForRebirth()
+            print("Necesario para renacer:", requiredStrength)
+
+            -- farm until enough strength or toggle turned off
+            while getgenv().AutoFarming and LocalPlayer.leaderstats.Strength.Value < requiredStrength do
+                -- perform several reps quickly
+                if LocalPlayer:FindFirstChild("muscleEvent") then
+                    for i = 1, 40 do
+                        pcall(function() LocalPlayer.muscleEvent:FireServer("rep") end)
+                    end
+                end
+
+                -- eat if available and time elapsed
+                if tick() - lastProteinEggTime >= PROTEIN_EGG_INTERVAL then
+                    eatProteinEgg()
+                    lastProteinEggTime = tick()
+                end
+
+                -- hit rock for extras
+                if tick() - lastRockTime >= ROCK_INTERVAL then
+                    hitRock()
+                    lastRockTime = tick()
+                end
+
+                task.wait(0.1) -- small wait to yield
+            end
+
+            -- attempt rebirth if reached requirement
+            if getgenv().AutoFarming and LocalPlayer.leaderstats.Strength.Value >= requiredStrength then
+                doRebirth()
+                task.wait(1)
+            end
+
+            -- after rebirth, equip rebirth pet if desired
+            equipPetByName("Tribal Overlord") -- RebirthPet from your config
+        else
+            task.wait(1)
+        end
+    end
+end)
+
+-- === UI bindings (using your library) ===
+-- Two different switches you had previously; keep both but with different descriptions
+AutoFarm:AddSwitch("Strength Op (Use it if your minimum ping is 250 ms)", function(state)
+    getgenv()._AutoRepFarmEnabled = state
+    warn("[Auto Rep Farm] Estado cambiado a:", state and "ON" or "OFF")
+end)
+
+AutoFarm:AddSwitch("Strength Op (Use it if your minimum ping is less than 150 ms)", function(state)
+    getgenv()._AutoRepFarmEnabled = state
+    warn("[Auto Rep Farm] Estado cambiado a:", state and "ON" or "OFF")
+end)
+
+AutoFarm:AddSwitch("Auto Eat Egg 30 Minutes", function(state)
+    autoEatEnabled = state
+end)
+
+AutoFarm:AddSwitch("Auto Spin Fortune Wheel", function(state)
+    _G.AutoSpinWheel = state
+end)
+
+AutoFarm:AddSwitch("Hide All Frames", function(bool)
+    local rSto = ReplicatedStorage
+    for _, obj in pairs(rSto:GetChildren()) do
+        if obj.Name:match("Frame$") and obj:IsA("GuiObject") then
+            obj.Visible = not bool
+        end
+    end
+end)
+
+AutoFarm:AddButton("Anti Lag", function()
+    for _, v in pairs(game:GetDescendants()) do
+        if v:IsA("ParticleEmitter") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles") then
+            v.Enabled = false
+        end
+    end
+
+    Lighting.GlobalShadows = false
+    Lighting.FogEnd = 9e9
+    Lighting.Brightness = 0
+
+    if pcall(function() settings().Rendering.QualityLevel = 1 end) then end
+
+    for _, v in pairs(game:GetDescendants()) do
+        if v:IsA("Decal") or v:IsA("Texture") then
+            v.Transparency = 1
+        elseif v:IsA("BasePart") and not v:IsA("MeshPart") then
+            v.Material = Enum.Material.SmoothPlastic
+            if v.Parent and (v.Parent:FindFirstChild("Humanoid") or (v.Parent.Parent and v.Parent.Parent:FindFirstChild("Humanoid"))) then
+                -- do not change player parts reflectance
+            else
+                v.Reflectance = 0
+            end
+        end
+    end
+
+    for _, v in pairs(Lighting:GetChildren()) do
+        if v:IsA("BlurEffect") or v:IsA("SunRaysEffect") or v:IsA("ColorCorrectionEffect") or v:IsA("BloomEffect") or v:IsA("DepthOfFieldEffect") then
+            v.Enabled = false
+        end
+    end
+
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "anti lag activado",
+            Text = "Full optimization applied!",
+            Duration = 5
+        })
+    end)
+end)
+
+AutoFarm:AddButton("Full Optimization", function()
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if playerGui then
+        for _, gui in pairs(playerGui:GetChildren()) do
+            if gui:IsA("ScreenGui") then
+                gui:Destroy()
+            end
+        end
+    end
+
+    local function darkenSky()
+        for _, v in pairs(Lighting:GetChildren()) do
+            if v:IsA("Sky") then
+                v:Destroy()
+            end
+        end
+
+        local darkSky = Instance.new("Sky")
+        darkSky.Name = "DarkSky"
+        darkSky.SkyboxBk = "rbxassetid://0"
+        darkSky.SkyboxDn = "rbxassetid://0"
+        darkSky.SkyboxFt = "rbxassetid://0"
+        darkSky.SkyboxLf = "rbxassetid://0"
+        darkSky.SkyboxRt = "rbxassetid://0"
+        darkSky.SkyboxUp = "rbxassetid://0"
+        darkSky.Parent = Lighting
+
+        Lighting.Brightness = 0
+        Lighting.ClockTime = 0
+        Lighting.TimeOfDay = "00:00:00"
+        Lighting.OutdoorAmbient = Color3.new(0, 0, 0)
+        Lighting.Ambient = Color3.new(0, 0, 0)
+        Lighting.FogColor = Color3.new(0, 0, 0)
+        Lighting.FogEnd = 100
+
+        task.spawn(function()
+            while true do
+                task.wait(5)
+                if not Lighting:FindFirstChild("DarkSky") then
+                    darkSky:Clone().Parent = Lighting
+                end
+                Lighting.Brightness = 0
+                Lighting.ClockTime = 0
+                Lighting.OutdoorAmbient = Color3.new(0, 0, 0)
+                Lighting.Ambient = Color3.new(0, 0, 0)
+                Lighting.FogColor = Color3.new(0, 0, 0)
+                Lighting.FogEnd = 100
+            end
+        end)
+    end
+
+    local function removeParticleEffects()
+        for _, obj in pairs(Workspace:GetDescendants()) do
+            if obj:IsA("ParticleEmitter") then
+                obj:Destroy()
+            end
+        end
+    end
+
+    local function removeLightSources()
+        for _, obj in pairs(Workspace:GetDescendants()) do
+            if obj:IsA("PointLight") or obj:IsA("SpotLight") or obj:IsA("SurfaceLight") then
+                obj:Destroy()
+            end
+        end
+    end
+
+    removeParticleEffects()
+    removeLightSources()
+    darkenSky()
+end)
+
+AutoFarm:AddButton("Equip Swift Samurai (Up to 8)", function()
+    print("Botón presionado: equipando Swift Samurai (hasta 8)")
+    unequipAllPets()
+    task.wait(0.1)
+    local equipped = equipMultipleByName("Swift Samurai", 8)
+    print("Se equiparon " .. tostring(equipped or 0) .. " Swift Samurai")
+end)
+
+AutoFarm:AddButton("Jungle Squat", function()
+    local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    local hrp = char:WaitForChild("HumanoidRootPart")
+    hrp.CFrame = CFrame.new(-8371.4336, 6.7981, 2858.8853)
+    task.wait(0.2)
+    local VirtualInputManager = game:GetService("VirtualInputManager")
+    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+    task.wait(0.05)
+    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+end)
+
+AutoFarm:AddButton("Jungle lift", function()
+    local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    local hrp = char:WaitForChild("HumanoidRootPart")
+    hrp.CFrame = CFrame.new(-8652.8672, 29.2667, 2089.2617)
+    task.wait(0.2)
+    local VirtualInputManager = game:GetService("VirtualInputManager")
+    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+    task.wait(0.05)
+    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+end)
+
+-- Rebirth progress UI (labels)
+AutoFarm:AddLabel("Rebiths Gained").TextSize = 23
+local fastStrengthFolder = AutoFarm:AddFolder("Fast Rebirths Functions")
+local leaderstats = LocalPlayer:WaitForChild("leaderstats")
+local rebirthsStat = leaderstats:WaitForChild("Rebirths")
+
+local footerTimeLabel = fastStrengthFolder:AddLabel("0d 0h 0m 0s")
+footerTimeLabel.TextSize = 18
+local footerRebirthsLabel = fastStrengthFolder:AddLabel("Rebirths
